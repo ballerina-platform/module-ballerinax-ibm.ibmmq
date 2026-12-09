@@ -51,7 +51,7 @@ service on ibmmqListener {
 
     remote function onMessage(ibmmq:Message message, ibmmq:Caller caller) returns error? {
         string stringPayload = check string:fromBytes(message.payload);
-        log:printInfo("Message received", message = stringPayload);
+        log:printInfo("Message received", payload = stringPayload);
 
         MessagePayload payload = check stringPayload.fromJsonStringWithType();
         error? result = processMessage(payload);
