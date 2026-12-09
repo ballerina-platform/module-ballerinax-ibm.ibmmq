@@ -41,6 +41,6 @@ listener ibmmq:Listener ibmmqListener = new({
 }
 service on ibmmqListener {
     remote function onMessage(ibmmq:Message message) returns error? {
-        log:printInfo("message received", message = check string:fromBytes(message.payload));
+        log:printInfo("message received", payload = check string:fromBytes(message.payload));
     }
 }

@@ -3,3 +3,8 @@ org = "wso2"
 name = "produce_messages"
 version = "0.1.0"
 distribution = "2201.8.4"
+
+[[platform.java21.dependency]]
+groupId = "com.ibm.mq"
+artifactId = "com.ibm.mq.allclient"
+version = "9.4.1.0"
