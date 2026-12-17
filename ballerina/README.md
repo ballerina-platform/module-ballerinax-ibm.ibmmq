@@ -60,7 +60,7 @@ import ballerinax/ibm.ibmmq;
 Add `com.ibm.mq.allclient` as a platform dependency to the `Ballerina.toml`.
 
 ```toml
-[[platform.java21.dependency]]
+[[platform.java25.dependency]]
 groupId = "com.ibm.mq"
 artifactId = "com.ibm.mq.allclient"
 version = "9.3.4.0"

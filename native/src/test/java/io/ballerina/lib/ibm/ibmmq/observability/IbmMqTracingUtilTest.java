@@ -109,6 +109,9 @@ public class IbmMqTracingUtilTest {
         assertNull(IbmMqTracingUtil.hexId(null));
         assertEquals(IbmMqTracingUtil.jmsId("ID:414D5120"), "414d5120");
         assertEquals(IbmMqTracingUtil.jmsId("order-7"), "order-7");
+        // An id the application set is kept exactly, case and all
+        assertEquals(IbmMqTracingUtil.jmsId("Order-A"), "Order-A");
+        assertEquals(IbmMqTracingUtil.jmsId("000"), "000");
         assertNull(IbmMqTracingUtil.jmsId("ID:000000"));
         assertNull(IbmMqTracingUtil.jmsId("ID:"));
         assertNull(IbmMqTracingUtil.jmsId(null));
@@ -198,10 +201,10 @@ public class IbmMqTracingUtilTest {
     public void testPendingSettlementsCap() {
         IbmMqEventObserver observer = IbmMqEventObserver.disabled();
         IbmMqPendingSettlements pending = new IbmMqPendingSettlements(2);
-        assertTrue(pending.add(observer, "first"));
-        assertTrue(pending.add(observer, "second"));
-        // Past the cap a message is not tracked, but its settlement still counts
-        assertFalse(pending.add(observer, "third"));
+        assertEquals(pending.add(observer, "first"), IbmMqPendingSettlements.Added.TRACKED);
+        assertEquals(pending.add(observer, "second"), IbmMqPendingSettlements.Added.TRACKED);
+        // Past the cap a message keeps no span source, but its settlement still counts
+        assertEquals(pending.add(observer, "third"), IbmMqPendingSettlements.Added.UNTRACKED);
         assertEquals(pending.size(), 2);
         IbmMqPendingSettlements.Drained drained = pending.drain();
         assertEquals(drained.count(), 3);
@@ -211,8 +214,11 @@ public class IbmMqTracingUtilTest {
         assertEquals(pending.size(), 0);
         assertTrue(pending.drain().complete());
         pending.add(observer, "fourth");
-        assertEquals(pending.close().count(), 1);
-        assertFalse(pending.add(observer, "fifth"));
+        assertEquals(pending.close(IbmMqObservabilityConstants.OUTCOME_ACCEPTED, NONE).count(), 1);
+        // After close a message is not kept, and takes the outcome the close applied
+        assertEquals(pending.add(observer, "fifth"), IbmMqPendingSettlements.Added.CLOSED);
+        assertEquals(pending.closedOutcome(), IbmMqObservabilityConstants.OUTCOME_ACCEPTED);
+        assertEquals(pending.closedReason(), NONE);
         assertEquals(pending.drain().count(), 0);
     }
 

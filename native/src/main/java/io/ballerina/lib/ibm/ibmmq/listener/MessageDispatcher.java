@@ -30,7 +30,9 @@ import io.ballerina.runtime.api.types.Type;
 import io.ballerina.runtime.api.types.TypeTags;
 import io.ballerina.runtime.api.utils.TypeUtils;
 import io.ballerina.runtime.api.values.BError;
+import io.ballerina.runtime.api.values.BMap;
 import io.ballerina.runtime.api.values.BObject;
+import io.ballerina.runtime.api.values.BString;
 import io.ballerina.runtime.observability.ObserverContext;
 
 import java.io.PrintStream;
@@ -76,7 +78,8 @@ public class MessageDispatcher {
         Thread.startVirtualThread(() -> {
             ObserverContext handlerContext = IbmMqTracingUtil.createHandlerContext(observer,
                     IbmMqObservabilityConstants.HANDLER_ON_MESSAGE, message);
-            observer.delivered(IbmMqTracingUtil.payloadSize(message), handlerContext);
+            // Reading the body for its size is skipped when nothing records it
+            observer.delivered(observer.isEnabled() ? IbmMqTracingUtil.payloadSize(message) : 0, handlerContext);
             Object[] params;
             try {
                 params = getOnMessageParams(message);
@@ -115,7 +118,10 @@ public class MessageDispatcher {
                     args[idx++] = getCaller();
                     break;
                 case TypeTags.RECORD_TYPE_TAG:
-                    args[idx++] = MessageMapper.toBallerinaMessage(message);
+                    BMap<BString, Object> bMessage = MessageMapper.toBallerinaMessage(message);
+                    // An acknowledge of this message is recorded against this service's session
+                    observer.attachToMessage(bMessage);
+                    args[idx++] = bMessage;
                     break;
             }
         }

@@ -13,7 +13,7 @@ Refer to the [Setup Guide](https://dev-central.ballerina.io/ballerinax/ibm.ibmmq
 Add the following dependency to your `Ballerina.toml` to include the IBM MQ driver to the package.
 
 ```toml
-[[platform.java21.dependency]]
+[[platform.java25.dependency]]
 groupId = "com.ibm.mq"
 artifactId = "com.ibm.mq.allclient"
 version = "9.4.1.0"

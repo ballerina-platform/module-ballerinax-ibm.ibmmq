@@ -57,6 +57,8 @@ public final class IbmMqTracingUtil {
     private static final String JMS_ID_PREFIX = "ID:";
     private static final String JMSX_DELIVERY_COUNT = "JMSXDeliveryCount";
     private static final BString PROPERTIES = StringUtils.fromString("properties");
+    // A property with no folder prefix is in the usr folder, so the two names address one property
+    private static final String USR_PREFIX = "usr.";
     // The runtime's tracing setting; unit tests turn tracing on without a Ballerina runtime
     private static volatile BooleanSupplier tracingEnabledCheck = ObserveUtils::isTracingEnabled;
 
@@ -89,7 +91,8 @@ public final class IbmMqTracingUtil {
     }
 
     /**
-     * Adds the trace context of a put to the message properties. A property the application set wins.
+     * Adds the trace context of a put to the message properties. A property the application set wins, under its
+     * plain name or its {@code usr.} name, which IBM MQ treats as the same property.
      *
      * @param bMessage the Ballerina message the MQ message was built from, whose properties the application set
      */
@@ -101,8 +104,7 @@ public final class IbmMqTracingUtil {
         try {
             Object userProperties = bMessage == null ? null : bMessage.get(PROPERTIES);
             for (Map.Entry<String, String> header : span.extractContextAsHttpHeaders().entrySet()) {
-                if (userProperties instanceof BMap<?, ?> properties
-                        && properties.containsKey(StringUtils.fromString(header.getKey()))) {
+                if (userProperties instanceof BMap<?, ?> properties && setByApplication(properties, header.getKey())) {
                     continue;
                 }
                 message.setStringProperty(header.getKey(), header.getValue());
@@ -110,6 +112,11 @@ public final class IbmMqTracingUtil {
         } catch (Throwable t) {
             LOGGER.log(Level.FINE, "Failed to inject the trace context into an IBM MQ message", t);
         }
+    }
+
+    private static boolean setByApplication(BMap<?, ?> properties, String name) {
+        return properties.containsKey(StringUtils.fromString(name))
+                || properties.containsKey(StringUtils.fromString(USR_PREFIX + name));
     }
 
     /**
@@ -257,14 +264,15 @@ public final class IbmMqTracingUtil {
 
     /**
      * Tags the span of a {@code caller->acknowledge()} and links it to the handler run of every message it
-     * acknowledged and to the span that put the message given to it, unless one of them is already its parent.
+     * acknowledged and to the span that put the message given to it, unless one of them is already its parent. An
+     * acknowledge that settles nothing, such as a repeated one, is not tagged, as no message was settled.
      *
      * @param message the JMS message given to {@code acknowledge}, or {@code null}
      */
     public static void traceAcknowledge(ObserverContext context, IbmMqPendingSettlements.Drained drained,
                                         Message message, boolean failed) {
         BSpan span = spanOf(context);
-        if (span == null || drained == null) {
+        if (span == null || drained == null || drained.count() == 0) {
             return;
         }
         try {
@@ -495,14 +503,18 @@ public final class IbmMqTracingUtil {
     }
 
     /**
-     * A JMS message or correlation id without its {@code ID:} prefix, so it reads like the MQ message id it
-     * carries; {@code null} when it is unset or all zeros.
+     * A JMS message or correlation id as a tag. A provider id ({@code ID:} and the hex of the MQ id) loses its
+     * prefix and reads like the MQ message id it carries, or is {@code null} when unset (all zeros). An id the
+     * application set is kept as it is.
      */
     static String jmsId(String id) {
         if (id == null || id.isEmpty()) {
             return null;
         }
-        String value = id.startsWith(JMS_ID_PREFIX) ? id.substring(JMS_ID_PREFIX.length()) : id;
+        if (!id.startsWith(JMS_ID_PREFIX)) {
+            return id;
+        }
+        String value = id.substring(JMS_ID_PREFIX.length());
         if (value.isEmpty() || value.chars().allMatch(c -> c == '0')) {
             return null;
         }

@@ -150,6 +150,19 @@ public class IbmMqSpanTracingTest {
     }
 
     @Test
+    public void testPropertyTheApplicationSetInTheUsrFolderWins() throws Exception {
+        ObserverContext put = call("put");
+        MQMessage message = new MQMessage();
+        BMap<BString, Object> properties = ValueCreator.createMapValue();
+        properties.put(StringUtils.fromString("usr.traceparent"), ValueCreator.createMapValue());
+        BMap<BString, Object> bMessage = ValueCreator.createMapValue();
+        bMessage.put(StringUtils.fromString("properties"), properties);
+        IbmMqTracingUtil.injectTraceContext(put, message, bMessage);
+        // usr.traceparent and traceparent name one property, which the application set
+        assertTrue(IbmMqTracingUtil.readTraceHeaders(message).isEmpty());
+    }
+
+    @Test
     public void testJmsSendCarriesTheTraceContext() {
         ObserverContext send = call("send");
         Map<String, Object> properties = new HashMap<>();
@@ -245,6 +258,12 @@ public class IbmMqSpanTracingTest {
         ObserverContext ignored = call("acknowledge");
         IbmMqTracingUtil.traceAcknowledge(ignored, null, null, false);
         assertNull(attribute(finished(ignored), IbmMqObservabilityConstants.TAG_EVENT_STAGE));
+        // Nor is a repeated acknowledge, which finds nothing left to settle
+        ObserverContext repeated = call("acknowledge");
+        IbmMqTracingUtil.traceAcknowledge(repeated, IbmMqPendingSettlements.Drained.EMPTY, null, false);
+        SpanData repeatedSpan = finished(repeated);
+        assertNull(attribute(repeatedSpan, IbmMqObservabilityConstants.TAG_EVENT_STAGE));
+        assertNull(attribute(repeatedSpan, IbmMqObservabilityConstants.TAG_EVENT_OUTCOME));
     }
 
     @Test

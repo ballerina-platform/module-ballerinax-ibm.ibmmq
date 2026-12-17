@@ -65,6 +65,7 @@ isolated int obsTxReceived = 0;
 isolated boolean obsRolledBack = false;
 isolated int obsUnacknowledgedReceived = 0;
 isolated int obsFailingHandled = 0;
+isolated string[] obsClientGetIds = [];
 isolated string[] obsOnErrorMessages = [];
 isolated string[] obsSettlementErrors = [];
 
@@ -78,6 +79,15 @@ function obsMetricValue(string name, map<string> tags) returns float {
         total += value is int ? <float>value : value;
     }
     return total;
+}
+
+function obsHasMetric(string name, map<string> tags) returns boolean {
+    foreach observe:Metric metric in observe:getAllMetrics() {
+        if metric.name == name && obsHasTags(metric.tags, tags) {
+            return true;
+        }
+    }
+    return false;
 }
 
 function obsHasTags(map<string> actual, map<string> expected) returns boolean {
@@ -182,9 +192,22 @@ function testObservedClientPutAndGet() returns error? {
     test:assertEquals(obsEvents("client", OBS_CLIENT_QUEUE, "settled", "accepted"), acceptedBefore + 1);
 
     // Gets under syncpoint wait in the connection's unit of work, which the disconnect commits
+    Message[] gotMessages = [];
     foreach int i in 1 ... 2 {
         Message? message = check queue->get(options = MQGMO_SYNCPOINT);
         test:assertTrue(message is Message);
+        if message is Message {
+            gotMessages.push(message);
+        }
+    }
+    // The ids of the messages this test got, so the span test counts only the gets made here
+    foreach Message? got in [browsed, taken, ...gotMessages] {
+        byte[]? messageId = got?.messageId;
+        if messageId is byte[] {
+            lock {
+                obsClientGetIds.push(messageId.toBase16());
+            }
+        }
     }
     test:assertEquals(obsInflight("client", OBS_CLIENT_QUEUE), inflightBefore + 2.0);
     test:assertEquals(obsEvents("client", OBS_CLIENT_QUEUE, "settled", "accepted"), acceptedBefore + 1);
@@ -341,9 +364,9 @@ function testObservedListener() returns error? {
     foreach string queueName in [OBS_AUTO_QUEUE, OBS_ACK_QUEUE, OBS_TX_QUEUE] {
         test:assertEquals(obsInflight("listener", queueName), 0.0, "messages still in flight on " + queueName);
         test:assertTrue(obsBytes(queueName, "inbound") > 0.0, "no inbound bytes counted on " + queueName);
-        test:assertTrue(obsMetricValue("event_internal_operation_duration_seconds", {
+        test:assertTrue(obsHasMetric("event_internal_operation_duration_seconds", {
             "destination.template": queueName, "operation.type": "poll", "error.type": "none"
-        }) >= 0.0);
+        }), "no poll duration recorded on " + queueName);
     }
 
     check obsListener.gracefulStop();
@@ -398,8 +421,11 @@ function testObservedHandlerFailures() returns error? {
         lock {
             onErrorRuns = obsOnErrorMessages.length();
         }
-        return handled == 2 && onErrorRuns == 1;
-    }), "the handler did not run for both messages, or onError did not run for the panic");
+        // The runtime records a handler run once it returns, after the body this test observes, so wait for the
+        // recorded runs too
+        return handled == 2 && onErrorRuns == 1 && obsHandlerRuns(OBS_ERR_QUEUE, "onMessage", true) == 2
+            && obsHandlerRuns(OBS_ERR_QUEUE, "onError", false) == 1;
+    }), "the handler and onError runs were not all recorded");
     check obsListener.gracefulStop();
 
     // Acknowledged on delivery, whatever the handler did
@@ -554,9 +580,11 @@ function testEveryHandlerSpanCarriesItsMessage() {
     mockextension:Span[] handlers = obsSpansOf(spans, OBS_AUTO_QUEUE, "onMessage");
     test:assertEquals(puts.length(), 3, "put spans: " + spans.map(span => span.operationName).toString());
     test:assertEquals(handlers.length(), 3, "handler spans: " + spans.map(span => span.operationName).toString());
+    // Each put has exactly one handler span of its message: a missing or repeated id fails
+    string[] putIds = puts.map(put => put.tags["event.id"] ?: "").sort();
+    string[] handlerIds = handlers.map(handler => handler.tags["event.id"] ?: "").sort();
+    test:assertEquals(handlerIds, putIds, "the handler spans do not name the messages put, once each");
     foreach mockextension:Span handler in handlers {
-        mockextension:Span[] parents = puts.filter(put => put.tags["event.id"] == handler.tags["event.id"]);
-        test:assertEquals(parents.length(), 1, "no put span of the message of " + handler.tags.toString());
         map<string> tags = handler.tags;
         test:assertTrue(obsHasTags(tags, OBS_SERVER_TAGS), "server tags of " + tags.toString());
         test:assertEquals(tags["type"], "listener");
@@ -618,8 +646,13 @@ function testFailedHandlerSpans() {
 
 @test:Config {groups: [OBS_GROUP, OBS_SPAN_GROUP], dependsOn: [testObservedClientPutAndGet]}
 function testGetSpans() {
+    string[] ownIds;
+    lock {
+        ownIds = obsClientGetIds.clone();
+    }
+    // Only the gets this run made: a drain of a message an earlier run left behind has another id
     mockextension:Span[] gets = obsSpansOf(obsSpans(), OBS_CLIENT_QUEUE, ":get")
-        .filter(span => span.tags.hasKey("event.id"));
+        .filter(span => ownIds.indexOf(span.tags["event.id"] ?: "") != ());
     // A browse, a get and two gets under syncpoint returned a message
     test:assertEquals(gets.length(), 4);
     foreach mockextension:Span getSpan in gets {

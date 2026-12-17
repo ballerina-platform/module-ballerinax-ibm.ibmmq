@@ -48,6 +48,7 @@ public class Topic {
     private static final String NATIVE_CONNECTION = "native.connection";
     private static final String NATIVE_SESSION = "native.session";
     private static final String NATIVE_PRODUCER = "native.producer";
+    private static final String NATIVE_JMS_LINK = "native.jms.link";
     private static final String KIND = "topic";
 
     @SuppressWarnings("unchecked")
@@ -80,10 +81,10 @@ public class Topic {
             long size = CommonUtils.getPayloadSize(message);
             IbmMqTracingUtil.tracePublish(observerContext, jmsMessage, size);
             observer.published(true, size);
-            observer.linkState(true);
+            jmsLink(topicObject).linkState(true);
         } catch (JMSException | MQException e) {
             observer.published(false, 0);
-            observer.failed(e);
+            jmsLink(topicObject).failed(e);
             return createError(IBMMQ_ERROR,
                     String.format("Error occurred while creating the topic: %s", e.getMessage()), e);
         } catch (BError e) {
@@ -121,6 +122,16 @@ public class Topic {
                 .getNativeData(QUEUE_MNG_CONFIG);
         Connection connection = CommonUtils.getJmsConnection(queueMngConfig);
         topicObject.addNativeData(NATIVE_CONNECTION, connection);
+        // The JMS connection of send is a link of its own, apart from the queue manager's connection
+        IbmMqEventObserver jmsLink = IbmMqEventObserver.of(topicObject).separateConnection();
+        topicObject.addNativeData(NATIVE_JMS_LINK, jmsLink);
+        jmsLink.linkState(true);
         return connection;
+    }
+
+    // The observer of the JMS connection's link, or one that records nothing before the connection exists
+    private static IbmMqEventObserver jmsLink(BObject topicObject) {
+        Object jmsLink = topicObject.getNativeData(NATIVE_JMS_LINK);
+        return jmsLink instanceof IbmMqEventObserver observer ? observer : IbmMqEventObserver.of(null);
     }
 }

@@ -119,11 +119,11 @@ public class MessageReceiver {
             // Preserve interrupt status
             Thread.currentThread().interrupt();
         }
-        try {
+        // Under the settlement lock, so a settlement in progress is recorded before the close releases the rest
+        synchronized (this.observer.settlementLock()) {
             this.consumer.close();
             this.session.close();
-        } finally {
-            // The session's unsettled messages go back to the queue manager
+            // Only a closed session gives its unsettled messages back to the queue manager
             this.observer.closed();
         }
     }

@@ -207,13 +207,13 @@ public final class Listener {
             }
             nativeConnection.stop();
             nativeConnection.close();
+            // The connection is a link until it is closed
+            IbmMqEventObserver.of(bListener).closed();
         } catch (Exception e) {
             String errorMsg = Objects.isNull(e.getMessage()) ? "Unknown error" : e.getMessage();
             return createError(IBMMQ_ERROR,
                     String.format(
                             "Error occurred while gracefully stopping the Ballerina IBM MQ listener: %s", errorMsg), e);
-        } finally {
-            IbmMqEventObserver.of(bListener).closed();
         }
         return null;
     }
@@ -228,13 +228,13 @@ public final class Listener {
             }
             nativeConnection.stop();
             nativeConnection.close();
+            // The connection is a link until it is closed
+            IbmMqEventObserver.of(bListener).closed();
         } catch (Exception e) {
             String errorMsg = Objects.isNull(e.getMessage()) ? "Unknown error" : e.getMessage();
             return createError(IBMMQ_ERROR,
                     String.format("Error occurred while gracefully stopping the Ballerina IBM MQ listener: %s",
                             errorMsg), e);
-        } finally {
-            IbmMqEventObserver.of(bListener).closed();
         }
         return null;
     }

@@ -30,7 +30,7 @@ import java.util.Map;
  *
  * @since 1.5.0
  */
-final class IbmMqPendingSettlements {
+public final class IbmMqPendingSettlements {
 
     /**
      * A tracked message.
@@ -42,11 +42,27 @@ final class IbmMqPendingSettlements {
     record Entry(IbmMqEventObserver observer, Object spanSource) {
     }
 
+    /**
+     * What {@link #add} did with a message.
+     */
+    enum Added {
+        /** Kept with its span source; settled with the next settlement. */
+        TRACKED,
+        /** Past the cap: counted, without a span source, and settled with the next settlement. */
+        UNTRACKED,
+        /** After close: not kept; the caller records it with the outcome the close applied. */
+        CLOSED
+    }
+
     private final int maxTracked;
     private List<Entry> entries = new ArrayList<>();
-    // Messages received past the tracking cap: not in flight, but still settled, by the observer that received them
+    // Messages received past the tracking cap: in flight without a span source, settled by the observer that
+    // received them
     private Map<IbmMqEventObserver, Integer> untracked = new HashMap<>();
     private boolean closed = false;
+    // The outcome the close applied, which a message that arrives after it takes too
+    private String closedOutcome = IbmMqObservabilityConstants.OUTCOME_RELEASED;
+    private String closedReason = IbmMqObservabilityConstants.NONE;
 
     IbmMqPendingSettlements() {
         this(IbmMqObservabilityConstants.MAX_TRACKED_MESSAGES);
@@ -57,20 +73,19 @@ final class IbmMqPendingSettlements {
     }
 
     /**
-     * Adds a received message.
-     *
-     * @return whether it is tracked, and so counted in flight; {@code false} past the cap or after close
+     * Adds a received message. The result is decided under the store's lock, so a concurrent close cannot make a
+     * message count twice.
      */
-    synchronized boolean add(IbmMqEventObserver observer, Object spanSource) {
+    synchronized Added add(IbmMqEventObserver observer, Object spanSource) {
         if (closed) {
-            return false;
+            return Added.CLOSED;
         }
         if (entries.size() >= maxTracked) {
             untracked.merge(observer, 1, Integer::sum);
-            return false;
+            return Added.UNTRACKED;
         }
         entries.add(new Entry(observer, spanSource));
-        return true;
+        return Added.TRACKED;
     }
 
     /**
@@ -85,16 +100,24 @@ final class IbmMqPendingSettlements {
     }
 
     /**
-     * Takes every message received so far and makes later additions and settlements no-ops.
+     * Takes every message received so far, settles it with the given outcome, and makes later settlements no-ops. A
+     * message added later gets the same outcome, see {@link #closedOutcome()}.
      */
-    synchronized Drained close() {
+    synchronized Drained close(String outcome, String reason) {
         Drained drained = drain();
         closed = true;
+        closedOutcome = outcome;
+        closedReason = reason;
+        drained.settle(outcome, reason);
         return drained;
     }
 
-    synchronized boolean isClosed() {
-        return closed;
+    synchronized String closedOutcome() {
+        return closedOutcome;
+    }
+
+    synchronized String closedReason() {
+        return closedReason;
     }
 
     synchronized int size() {
@@ -104,7 +127,7 @@ final class IbmMqPendingSettlements {
     /**
      * The messages one settlement settles.
      */
-    static final class Drained {
+    public static final class Drained {
 
         static final Drained EMPTY = new Drained(List.of(), Map.of());
 

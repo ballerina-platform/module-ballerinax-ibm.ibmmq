@@ -221,9 +221,76 @@ public class IbmMqEventObserverTest {
         queueManager.disconnected(null);
         assertEquals(ObservabilityTestSupport.settled(IbmMqObservabilityConstants.OUTCOME_ACCEPTED, NONE), 2);
         assertEquals(ObservabilityTestSupport.inflight(), 0.0);
-        // A get after the disconnect is not tracked
+        // A get that races the disconnect is not tracked, and takes the outcome the disconnect applied: committed
         queue.gotMessage(5, false, true, null);
         assertEquals(queue.inflight(), 0);
+        assertEquals(ObservabilityTestSupport.settled(IbmMqObservabilityConstants.OUTCOME_ACCEPTED, NONE), 3);
+        assertEquals(ObservabilityTestSupport.settled(IbmMqObservabilityConstants.OUTCOME_RELEASED, NONE), 0);
+        assertEquals(ObservabilityTestSupport.inflight(), 0.0);
+    }
+
+    @Test
+    public void testLateGetAfterAFailedDisconnectIsReleased() {
+        IbmMqEventObserver queueManager = queueManager();
+        IbmMqEventObserver queue = queueManager.forDestination(QUEUE,
+                IbmMqObservabilityConstants.DESTINATION_KIND_QUEUE);
+        queueManager.disconnected(mqException(CMQC.MQRC_CONNECTION_BROKEN));
+        queue.gotMessage(5, false, true, null);
+        assertEquals(ObservabilityTestSupport.settled(IbmMqObservabilityConstants.OUTCOME_RELEASED,
+                IbmMqObservabilityConstants.REASON_COMMIT_FAILED), 1);
+    }
+
+    @Test
+    public void testInflightCountsMessagesPastTheTrackingCap() {
+        IbmMqEventObserver service = service(IbmMqEventObserver.Settlement.CLIENT_ACKNOWLEDGE);
+        int delivered = IbmMqObservabilityConstants.MAX_TRACKED_MESSAGES + 2;
+        for (int i = 0; i < delivered; i++) {
+            service.delivered(1, null);
+        }
+        // Every pending message is in flight, also those kept without a span source
+        assertEquals(ObservabilityTestSupport.inflight(), (double) delivered);
+        IbmMqPendingSettlements.Drained drained = service.acknowledged(null);
+        assertEquals(drained.count(), delivered);
+        assertFalse(drained.complete());
+        assertEquals(ObservabilityTestSupport.settled(IbmMqObservabilityConstants.OUTCOME_ACCEPTED, NONE), delivered);
+        assertEquals(ObservabilityTestSupport.inflight(), 0.0);
+    }
+
+    @Test
+    public void testMessageCarriesTheObserverOfItsSession() {
+        IbmMqEventObserver sessionA = service(IbmMqEventObserver.Settlement.CLIENT_ACKNOWLEDGE);
+        IbmMqEventObserver sessionB = service(IbmMqEventObserver.Settlement.CLIENT_ACKNOWLEDGE);
+        io.ballerina.runtime.api.values.BMap<io.ballerina.runtime.api.values.BString, Object> message =
+                io.ballerina.runtime.api.creators.ValueCreator.createMapValue();
+        assertSame(IbmMqEventObserver.ofMessage(message, sessionB), sessionB);
+        sessionA.attachToMessage(message);
+        assertSame(IbmMqEventObserver.ofMessage(message, sessionB), sessionA);
+        assertSame(IbmMqEventObserver.ofMessage(null, sessionB), sessionB);
+        // Each session orders its own settlements
+        assertNotSame(sessionA.settlementLock(), sessionB.settlementLock());
+        // The shared disabled observer is never attached
+        io.ballerina.runtime.api.values.BMap<io.ballerina.runtime.api.values.BString, Object> other =
+                io.ballerina.runtime.api.creators.ValueCreator.createMapValue();
+        IbmMqEventObserver.disabled().attachToMessage(other);
+        assertSame(IbmMqEventObserver.ofMessage(other, sessionB), sessionB);
+    }
+
+    @Test
+    public void testSeparateConnectionHasItsOwnLink() {
+        IbmMqEventObserver queueManager = queueManager();
+        queueManager.linkState(true);
+        IbmMqEventObserver topic = queueManager.forDestination("DEV.TOPIC.1",
+                IbmMqObservabilityConstants.DESTINATION_KIND_TOPIC);
+        IbmMqEventObserver jmsConnection = topic.separateConnection();
+        assertEquals(jmsConnection.linkStateName(), "NEW");
+        jmsConnection.linkState(true);
+        assertEquals(ObservabilityTestSupport.linksActive(), 2.0);
+        // A failure of the JMS connection leaves the queue manager's connection up
+        jmsConnection.failed(mqException(CMQC.MQRC_CONNECTION_BROKEN));
+        assertEquals(jmsConnection.linkStateName(), "DOWN");
+        assertEquals(queueManager.linkStateName(), "UP");
+        assertEquals(ObservabilityTestSupport.linksActive(), 1.0);
+        assertTrue(jmsConnection.isEnabled());
     }
 
     @Test

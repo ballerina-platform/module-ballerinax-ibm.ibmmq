@@ -173,6 +173,12 @@ task commitTomlFiles {
             } else {
                 println "IBMMQ server is already running."
             }
+            // The observability tests' queues, also on a container started before they were configured, and before
+            // the container's own configuration script has run
+            execHelper.execOperations.exec {
+                commandLine 'sh', '-c', 'for queue in DEV.OBS.CLIENT DEV.OBS.AUTO DEV.OBS.ACK DEV.OBS.TX DEV.OBS.ERR; ' +
+                        'do echo "DEFINE QLOCAL($queue) REPLACE" | docker exec -i ibmmq-test runmqsc QM1 > /dev/null; done'
+            }
         }
     }
  }

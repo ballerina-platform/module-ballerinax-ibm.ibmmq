@@ -23,6 +23,7 @@ import com.ibm.mq.constants.CMQC;
 import io.ballerina.runtime.api.Environment;
 import io.ballerina.runtime.api.utils.TypeUtils;
 import io.ballerina.runtime.api.values.BError;
+import io.ballerina.runtime.api.values.BMap;
 import io.ballerina.runtime.api.values.BObject;
 import io.ballerina.runtime.observability.ObserveUtils;
 import io.ballerina.runtime.observability.ObserverContext;
@@ -90,6 +91,8 @@ public final class IbmMqEventObserver {
     private final boolean closesLink;
 
     private LinkState linkState = LinkState.NEW;
+    // Orders a settlement (the JMS call and its record) against the close of the same session
+    private final Object settlementLock = new Object();
 
     private IbmMqEventObserver(boolean enabled, String type, String serverAddress, String serverPort,
                                String destinationName, String destinationKind, String consumerGroup,
@@ -201,6 +204,57 @@ public final class IbmMqEventObserver {
     public static IbmMqEventObserver of(BObject object) {
         Object observer = object == null ? null : object.getNativeData(NATIVE_DATA_KEY);
         return observer instanceof IbmMqEventObserver ibmMqEventObserver ? ibmMqEventObserver : DISABLED;
+    }
+
+    /**
+     * Attaches this observer to the message record a listener service delivered, so a settlement of the message is
+     * recorded against the session it came from, whichever Caller it is passed to.
+     */
+    public void attachToMessage(BMap<?, ?> message) {
+        if (message != null && this != DISABLED) {
+            message.addNativeData(NATIVE_DATA_KEY, this);
+        }
+    }
+
+    /**
+     * Returns the observer of the session a message record was delivered on, or the given fallback when the record
+     * carries none.
+     */
+    public static IbmMqEventObserver ofMessage(BMap<?, ?> message, IbmMqEventObserver fallback) {
+        Object observer = message == null ? null : message.getNativeData(NATIVE_DATA_KEY);
+        return observer instanceof IbmMqEventObserver ibmMqEventObserver ? ibmMqEventObserver : fallback;
+    }
+
+    /**
+     * Creates the observer of another connection this client opens to the same queue manager, such as the JMS
+     * connection of a topic's {@code send}, with its own link state, and registers its link.
+     */
+    public IbmMqEventObserver separateConnection() {
+        try {
+            IbmMqEventObserver observer = new IbmMqEventObserver(enabled, type, serverAddress, serverPort,
+                    destinationName, destinationKind, null, Settlement.ON_DELIVERY, null, null, true);
+            observer.registerLink();
+            return observer;
+        } catch (Throwable t) {
+            LOGGER.log(Level.FINE, "Failed to create an IBM MQ connection observer", t);
+            return new IbmMqEventObserver(false, type, NONE, NONE, null, null, null, Settlement.ON_DELIVERY, null,
+                    null, false);
+        }
+    }
+
+    /**
+     * The lock under which a settlement runs its JMS call and records it, and under which the session is closed and
+     * its unsettled messages released, so a settlement that succeeds is never also counted as released.
+     */
+    public Object settlementLock() {
+        return settlementLock;
+    }
+
+    /**
+     * Whether this observer records anything, so callers can skip work only it needs.
+     */
+    public boolean isEnabled() {
+        return enabled;
     }
 
     static IbmMqEventObserver disabled() {
@@ -425,11 +479,10 @@ public final class IbmMqEventObserver {
         }
         try {
             if (pending != null) {
-                IbmMqPendingSettlements.Drained drained = pending.close();
                 if (error == null) {
-                    drained.settle(IbmMqObservabilityConstants.OUTCOME_ACCEPTED, NONE);
+                    pending.close(IbmMqObservabilityConstants.OUTCOME_ACCEPTED, NONE);
                 } else {
-                    drained.settle(IbmMqObservabilityConstants.OUTCOME_RELEASED,
+                    pending.close(IbmMqObservabilityConstants.OUTCOME_RELEASED,
                             IbmMqObservabilityConstants.REASON_COMMIT_FAILED);
                 }
             }
@@ -451,7 +504,7 @@ public final class IbmMqEventObserver {
         }
         try {
             if (pending != null) {
-                pending.close().settle(IbmMqObservabilityConstants.OUTCOME_RELEASED, NONE);
+                pending.close(IbmMqObservabilityConstants.OUTCOME_RELEASED, NONE);
             }
             if (closesLink) {
                 linkOwner.linkClosed();
@@ -467,17 +520,19 @@ public final class IbmMqEventObserver {
         reportInflight(-1);
     }
 
-    // Called by IbmMqPendingSettlements for messages received past the tracking cap, never counted in flight
+    // Called by IbmMqPendingSettlements for messages received past the tracking cap, in flight without a span source
     void settledUntracked(String outcome, String reason, int count) {
         reportSettled(outcome, reason, count);
+        reportInflight(-count);
     }
 
     private void track(Object spanSource) {
-        if (pending.add(this, spanSource)) {
+        if (pending.add(this, spanSource) == IbmMqPendingSettlements.Added.CLOSED) {
+            // Arrived as the session or connection closed: it takes the outcome the close applied to the rest
+            reportSettled(pending.closedOutcome(), pending.closedReason(), 1);
+        } else {
+            // Tracked, or past the cap and settled with the next settlement: in flight either way
             reportInflight(1);
-        } else if (pending.isClosed()) {
-            // Delivered as the session closed: the queue manager takes it back, and the close has counted the rest
-            reportSettled(IbmMqObservabilityConstants.OUTCOME_RELEASED, NONE, 1);
         }
     }
 
