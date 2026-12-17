@@ -5,9 +5,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Add distributed tracing to the client and the listener: the trace context is carried in the message properties
+  (`traceparent`, `tracestate`, `baggage`), a handler span continues the trace of the put that sent its message, a
+  get links to it, and `acknowledge`, `commit` and `rollback` spans link to the messages they settle
+- Add the `event_*` metrics of the Observability Standard for Event Integrations (`event_total`,
+  `event_bytes_transferred_total`, `event_internal_operation_duration_seconds`, `event_inprogress`,
+  `event_links_active`), and tag the runtime's client and handler metrics with the connector's identity
+
 ### Changed
 
 - [Improve IBM MQ listener-service based message consumption model to reflect JMS connector](https://github.com/ballerina-platform/ballerina-library/issues/8123)
+- Update to Ballerina 2201.14.2 and Java 25, which span links need
 
 ## [1.4.7] - 2026-12-09
 

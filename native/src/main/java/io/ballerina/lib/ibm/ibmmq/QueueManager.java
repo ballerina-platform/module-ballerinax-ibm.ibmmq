@@ -19,11 +19,14 @@
 package io.ballerina.lib.ibm.ibmmq;
 
 import com.ibm.mq.MQException;
+import com.ibm.mq.MQManagedObject;
 import com.ibm.mq.MQQueue;
 import com.ibm.mq.MQQueueManager;
 import com.ibm.mq.MQTopic;
 import com.ibm.mq.constants.MQConstants;
 import io.ballerina.lib.ibm.ibmmq.config.QueueManagerConfiguration;
+import io.ballerina.lib.ibm.ibmmq.observability.IbmMqEventObserver;
+import io.ballerina.lib.ibm.ibmmq.observability.IbmMqObservabilityConstants;
 import io.ballerina.runtime.api.creators.ValueCreator;
 import io.ballerina.runtime.api.values.BMap;
 import io.ballerina.runtime.api.values.BObject;
@@ -64,6 +67,8 @@ public class QueueManager {
             String queueManagerName = configurations.getStringValue(QUEUE_MANAGER_NAME).getValue();
             MQQueueManager mqQueueManager = new MQQueueManager(queueManagerName, connectionProperties);
             queueManager.addNativeData(NATIVE_QUEUE_MANAGER, mqQueueManager);
+            IbmMqEventObserver.attachToQueueManager(queueManager, queueManagerConfig.host(),
+                    queueManagerConfig.port());
         } catch (MQException e) {
             return createError(IBMMQ_ERROR,
                     String.format("Error occurred while initializing the connection manager: %s",
@@ -111,8 +116,11 @@ public class QueueManager {
             MQQueue mqQueue = queueManager.accessQueue(queueName.getValue(), options.intValue());
             BObject bQueue = ValueCreator.createObjectValue(ModuleUtils.getModule(), BQUEUE);
             bQueue.addNativeData(Constants.NATIVE_QUEUE, mqQueue);
+            IbmMqEventObserver.of(queueManagerObject).attachDestination(bQueue,
+                    destinationName(mqQueue, queueName.getValue()), IbmMqObservabilityConstants.DESTINATION_KIND_QUEUE);
             return bQueue;
         } catch (MQException e) {
+            IbmMqEventObserver.of(queueManagerObject).failed(e);
             return createError(IBMMQ_ERROR,
                     java.lang.String.format("Error occurred while accessing queue: %s", e.getMessage()), e);
         }
@@ -129,9 +137,12 @@ public class QueueManager {
             BObject bTopic = ValueCreator.createObjectValue(ModuleUtils.getModule(), BTOPIC);
             bTopic.addNativeData(QUEUE_MNG_CONFIG, queueMngConfig);
             bTopic.addNativeData(Constants.NATIVE_TOPIC, mqTopic);
-
+            IbmMqEventObserver.of(queueManagerObject).attachDestination(bTopic,
+                    destinationName(mqTopic, topicName.getValue().isBlank() ? topicString.getValue()
+                            : topicName.getValue()), IbmMqObservabilityConstants.DESTINATION_KIND_TOPIC);
             return bTopic;
         } catch (MQException e) {
+            IbmMqEventObserver.of(queueManagerObject).failed(e);
             return createError(IBMMQ_ERROR,
                     java.lang.String.format("Error occurred while accessing topic: %s", e.getMessage()), e);
         }
@@ -142,9 +153,24 @@ public class QueueManager {
         try {
             queueManager.disconnect();
         } catch (MQException e) {
+            IbmMqEventObserver.of(queueManagerObject).disconnected(e);
             return createError(IBMMQ_ERROR,
                     java.lang.String.format("Error occurred while disconnecting queue manager: %s", e.getMessage()), e);
         }
+        IbmMqEventObserver.of(queueManagerObject).disconnected(null);
         return null;
+    }
+
+    // The resolved name of an opened queue or topic, such as the name of a dynamic queue, or the name asked for
+    private static String destinationName(MQManagedObject object, String requestedName) {
+        try {
+            String name = object.getName();
+            if (Objects.nonNull(name) && !name.isBlank()) {
+                return name.trim();
+            }
+        } catch (Exception e) {
+            // Fall back to the name asked for
+        }
+        return requestedName;
     }
 }

@@ -18,6 +18,8 @@
 
 package io.ballerina.lib.ibm.ibmmq.listener;
 
+import io.ballerina.lib.ibm.ibmmq.observability.IbmMqEventObserver;
+
 import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -48,23 +50,28 @@ public class MessageReceiver {
     private final MessageDispatcher messageDispatcher;
     private final long receiveInterval;
     private final long receiveTimeout;
+    private final IbmMqEventObserver observer;
 
     private ScheduledFuture<?> pollingTaskFuture;
 
     public MessageReceiver(Session session, MessageConsumer consumer, MessageDispatcher messageDispatcher,
-                           long pollingInterval, long receiveTimeout) {
+                           long pollingInterval, long receiveTimeout, IbmMqEventObserver observer) {
         this.session = session;
         this.consumer = consumer;
         this.messageDispatcher = messageDispatcher;
         this.receiveInterval = pollingInterval;
         this.receiveTimeout = receiveTimeout;
+        this.observer = observer;
     }
 
     private void poll() {
+        long startNanos = 0L;
         try {
             Message message = null;
             if (!closed.get()) {
+                startNanos = System.nanoTime();
                 message = this.consumer.receive(this.receiveTimeout);
+                this.observer.polled(startNanos, null);
             }
             if (Objects.isNull(message)) {
                 return;
@@ -83,6 +90,7 @@ public class MessageReceiver {
             }
         } catch (JMSException e) {
             if (!closed.get()) {
+                this.observer.polled(startNanos, e);
                 this.messageDispatcher.onError(e);
                 this.pollingTaskFuture.cancel(false);
             }
@@ -111,7 +119,12 @@ public class MessageReceiver {
             // Preserve interrupt status
             Thread.currentThread().interrupt();
         }
-        this.consumer.close();
-        this.session.close();
+        try {
+            this.consumer.close();
+            this.session.close();
+        } finally {
+            // The session's unsettled messages go back to the queue manager
+            this.observer.closed();
+        }
     }
 }

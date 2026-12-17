@@ -18,9 +18,13 @@
 
 package io.ballerina.lib.ibm.ibmmq.listener;
 
+import io.ballerina.lib.ibm.ibmmq.observability.IbmMqEventObserver;
+import io.ballerina.lib.ibm.ibmmq.observability.IbmMqTracingUtil;
+import io.ballerina.runtime.api.Environment;
 import io.ballerina.runtime.api.values.BMap;
 import io.ballerina.runtime.api.values.BObject;
 import io.ballerina.runtime.api.values.BString;
+import io.ballerina.runtime.observability.ObserverContext;
 
 import java.util.Objects;
 
@@ -43,40 +47,59 @@ public class Caller {
     private Caller() {
     }
 
-    public static Object commit(BObject caller) {
+    public static Object commit(Environment env, BObject caller) {
         Session nativeSession = (Session) caller.getNativeData(NATIVE_SESSION);
+        IbmMqEventObserver observer = IbmMqEventObserver.of(caller);
+        ObserverContext observerContext = IbmMqTracingUtil.startCall(env, observer);
         try {
             nativeSession.commit();
         } catch (JMSException exception) {
+            IbmMqTracingUtil.traceTransaction(observerContext, observer.transactionEnded(true, exception), true,
+                    true);
             return createError(IBMMQ_ERROR,
                     String.format("Error while committing the transaction: %s", exception.getMessage()), exception);
         }
+        IbmMqTracingUtil.traceTransaction(observerContext, observer.transactionEnded(true, null), true, false);
+        observer.linkState(true);
         return null;
     }
 
-    public static Object rollback(BObject caller) {
+    public static Object rollback(Environment env, BObject caller) {
         Session nativeSession = (Session) caller.getNativeData(NATIVE_SESSION);
+        IbmMqEventObserver observer = IbmMqEventObserver.of(caller);
+        ObserverContext observerContext = IbmMqTracingUtil.startCall(env, observer);
         try {
             nativeSession.rollback();
         } catch (JMSException exception) {
+            // The queue manager backs out an unfinished transaction, so its messages are released either way
+            IbmMqTracingUtil.traceTransaction(observerContext, observer.transactionEnded(false, exception), false,
+                    true);
             return createError(IBMMQ_ERROR,
                     String.format("Error while rolling back the transaction: %s", exception.getMessage()),
                     exception);
         }
+        IbmMqTracingUtil.traceTransaction(observerContext, observer.transactionEnded(false, null), false, false);
+        observer.linkState(true);
         return null;
     }
 
-    public static Object acknowledge(BMap<BString, Object> message) {
+    public static Object acknowledge(Environment env, BObject caller, BMap<BString, Object> message) {
+        IbmMqEventObserver observer = IbmMqEventObserver.of(caller);
+        ObserverContext observerContext = IbmMqTracingUtil.startCall(env, observer);
+        Object nativeMessage = message.getNativeData(NATIVE_MESSAGE);
+        if (Objects.isNull(nativeMessage)) {
+            return null;
+        }
+        Message jmsMessage = (Message) nativeMessage;
         try {
-            Object nativeMessage = message.getNativeData(NATIVE_MESSAGE);
-            if (Objects.nonNull(nativeMessage)) {
-                ((Message) nativeMessage).acknowledge();
-            }
+            jmsMessage.acknowledge();
         } catch (JMSException exception) {
+            IbmMqTracingUtil.traceAcknowledge(observerContext, observer.acknowledged(exception), jmsMessage, true);
             return createError(IBMMQ_ERROR,
                     String.format("Error occurred while sending acknowledgement for the message: %s",
                             exception.getMessage()), exception);
         }
+        IbmMqTracingUtil.traceAcknowledge(observerContext, observer.acknowledged(null), jmsMessage, false);
         return null;
     }
 }

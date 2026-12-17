@@ -1,53 +1,56 @@
 [package]
 org = "ballerinax"
 name = "ibm.ibmmq"
-version = "1.4.7"
+version = "1.5.0"
 authors = ["Ballerina"]
 keywords = ["ibm.ibmmq", "client", "messaging", "network", "pubsub", "Vendor/IBM", "Area/Messaging", "Type/Connector", "Type/Trigger", "Name/IBM MQ"]
 repository = "https://github.com/ballerina-platform/module-ballerinax-ibm.ibmmq"
 icon = "icon.png"
 license = ["Apache-2.0"]
-distribution = "2201.12.0"
+distribution = "2201.14.2"
 include = ["metadata/**"]
 
-[[platform.java21.dependency]]
+[build-options]
+observabilityIncluded = true
+
+[[platform.java25.dependency]]
 groupId = "io.ballerina.stdlib"
 artifactId = "ibm.ibmmq-native"
-version = "1.4.7"
-path = "../native/build/libs/ibm.ibmmq-native-1.4.7.jar"
+version = "1.5.0"
+path = "../native/build/libs/ibm.ibmmq-native-1.5.0-SNAPSHOT.jar"
 
-[[platform.java21.dependency]]
+[[platform.java25.dependency]]
 groupId = "org.json"
 artifactId = "json"
 version = "20260719"
 path = "./lib/json-20260719.jar"
 
-[[platform.java21.dependency]]
+[[platform.java25.dependency]]
 groupId = "com.ibm.mq"
 artifactId = "com.ibm.mq.allclient"
 version = "9.4.1.0"
 path = "./lib/com.ibm.mq.allclient-9.4.1.0.jar"
 scope = "provided"
 
-[[platform.java21.dependency]]
+[[platform.java25.dependency]]
 groupId = "com.fasterxml.jackson.core"
 artifactId = "jackson-annotations"
 version = "2.18.11"
 path = "./lib/jackson-annotations-2.18.11.jar"
 
-[[platform.java21.dependency]]
+[[platform.java25.dependency]]
 groupId = "com.fasterxml.jackson.core"
 artifactId = "jackson-core"
 version = "2.18.11"
 path = "./lib/jackson-core-2.18.11.jar"
 
-[[platform.java21.dependency]]
+[[platform.java25.dependency]]
 groupId = "com.fasterxml.jackson.core"
 artifactId = "jackson-databind"
 version = "2.18.11"
 path = "./lib/jackson-databind-2.18.11.jar"
 
-[[platform.java21.dependency]]
+[[platform.java25.dependency]]
 groupId = "javax.jms"
 artifactId = "javax.jms-api"
 version = "2.0.1"

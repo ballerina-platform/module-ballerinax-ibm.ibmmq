@@ -19,17 +19,16 @@
 package io.ballerina.lib.ibm.ibmmq;
 
 import com.ibm.mq.MQException;
-import com.ibm.mq.MQGetMessageOptions;
-import com.ibm.mq.MQMessage;
-import com.ibm.mq.MQPutMessageOptions;
 import com.ibm.mq.MQTopic;
-import com.ibm.mq.constants.CMQC;
-import io.ballerina.lib.ibm.ibmmq.config.GetMessageOptions;
 import io.ballerina.lib.ibm.ibmmq.config.QueueManagerConfiguration;
+import io.ballerina.lib.ibm.ibmmq.observability.IbmMqEventObserver;
+import io.ballerina.lib.ibm.ibmmq.observability.IbmMqTracingUtil;
 import io.ballerina.runtime.api.Environment;
+import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.api.values.BMap;
 import io.ballerina.runtime.api.values.BObject;
 import io.ballerina.runtime.api.values.BString;
+import io.ballerina.runtime.observability.ObserverContext;
 
 import javax.jms.Connection;
 import javax.jms.JMSException;
@@ -49,68 +48,47 @@ public class Topic {
     private static final String NATIVE_CONNECTION = "native.connection";
     private static final String NATIVE_SESSION = "native.session";
     private static final String NATIVE_PRODUCER = "native.producer";
+    private static final String KIND = "topic";
 
+    @SuppressWarnings("unchecked")
     public static Object put(Environment environment, BObject topicObject, BMap message, long options) {
         MQTopic topic = (MQTopic) topicObject.getNativeData(Constants.NATIVE_TOPIC);
-        MQMessage mqMessage = CommonUtils.getMqMessageFromBMessage(message);
-        return environment.yieldAndRun(() -> {
-            try {
-                MQPutMessageOptions pmo = new MQPutMessageOptions();
-                pmo.options = (int) options;
-                topic.put(mqMessage, pmo);
-                return null;
-            } catch (Exception e) {
-                return createError(IBMMQ_ERROR,
-                        String.format("Error occurred while putting a message to the topic: %s", e.getMessage()), e);
-            }
-        });
+        return DestinationOperations.put(environment, topicObject, topic, (BMap<BString, Object>) message, options,
+                KIND, true);
     }
 
     public static Object get(Environment environment, BObject topicObject, BMap<BString, Object> bGetMsgOptions) {
         MQTopic topic = (MQTopic) topicObject.getNativeData(Constants.NATIVE_TOPIC);
-        GetMessageOptions getMsgOptions = new GetMessageOptions(bGetMsgOptions);
-        MQMessage mqMessage = CommonUtils.getMqMessage(getMsgOptions.matchOptions());
-        MQGetMessageOptions mqGetMsgOptions = CommonUtils.getMqGetMsgOptions(getMsgOptions);
-        return environment.yieldAndRun(() -> {
-            try {
-                topic.get(mqMessage, mqGetMsgOptions);
-                return CommonUtils.getBMessageFromMQMessage(environment.getRuntime(), mqMessage);
-            } catch (MQException e) {
-                if (e.reasonCode == CMQC.MQRC_NO_MSG_AVAILABLE) {
-                    return null;
-                } else {
-                    return createError(IBMMQ_ERROR,
-                            String.format("Error occurred while getting a message from the topic: %s", e.getMessage()),
-                            e);
-                }
-            }
-        });
+        return DestinationOperations.get(environment, topicObject, topic, bGetMsgOptions, KIND);
     }
 
     public static Object close(Environment env, BObject topicObject) {
         MQTopic topic = (MQTopic) topicObject.getNativeData(Constants.NATIVE_TOPIC);
-        return env.yieldAndRun(() -> {
-            try {
-                topic.close();
-                return null;
-            } catch (MQException e) {
-                return createError(IBMMQ_ERROR,
-                        String.format("Error occurred while closing the topic: %s", e.getMessage()), e);
-            }
-        });
+        return DestinationOperations.close(env, topicObject, topic, KIND);
     }
 
-    public static Object send(BObject topicObject, BMap<BString, Object> message) {
-
+    public static Object send(Environment env, BObject topicObject, BMap<BString, Object> message) {
+        IbmMqEventObserver observer = IbmMqEventObserver.of(topicObject);
+        ObserverContext observerContext = IbmMqTracingUtil.startCall(env, observer);
         try {
             MQTopic mqTopic = (MQTopic) topicObject.getNativeData(Constants.NATIVE_TOPIC);
             Session session = getSession(topicObject);
             MessageProducer producer = getProducer(session, topicObject, mqTopic.getName());
             Message jmsMessage = getJmsMessageFromBMessage(session, message);
+            IbmMqTracingUtil.injectTraceContext(observerContext, jmsMessage);
             producer.send(jmsMessage);
+            long size = CommonUtils.getPayloadSize(message);
+            IbmMqTracingUtil.tracePublish(observerContext, jmsMessage, size);
+            observer.published(true, size);
+            observer.linkState(true);
         } catch (JMSException | MQException e) {
+            observer.published(false, 0);
+            observer.failed(e);
             return createError(IBMMQ_ERROR,
                     String.format("Error occurred while creating the topic: %s", e.getMessage()), e);
+        } catch (BError e) {
+            observer.published(false, 0);
+            throw e;
         }
         return null;
     }

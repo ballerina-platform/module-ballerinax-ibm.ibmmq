@@ -21,6 +21,8 @@ package io.ballerina.lib.ibm.ibmmq.listener;
 import io.ballerina.lib.ibm.ibmmq.CommonUtils;
 import io.ballerina.lib.ibm.ibmmq.Constants;
 import io.ballerina.lib.ibm.ibmmq.config.QueueManagerConfiguration;
+import io.ballerina.lib.ibm.ibmmq.observability.IbmMqEventObserver;
+import io.ballerina.lib.ibm.ibmmq.observability.IbmMqObservabilityConstants;
 import io.ballerina.runtime.api.Environment;
 import io.ballerina.runtime.api.values.BError;
 import io.ballerina.runtime.api.values.BMap;
@@ -69,6 +71,7 @@ public final class Listener {
             }
             bListener.addNativeData(NATIVE_CONNECTION, jmsConnection);
             bListener.addNativeData(NATIVE_SERVICE_LIST, new ArrayList<BObject>());
+            IbmMqEventObserver.attachToListener(bListener, config.host(), config.port());
         } catch (Exception e) {
             return createError(IBMMQ_ERROR, "Failed to initialize listener", e);
         }
@@ -86,9 +89,11 @@ public final class Listener {
             boolean transacted = Session.SESSION_TRANSACTED == sessionAckMode;
             Session session = connection.createSession(transacted, sessionAckMode);
             MessageConsumer consumer = getConsumer(session, svcConfig);
-            MessageDispatcher messageDispatcher = new MessageDispatcher(env.getRuntime(), nativeService, session);
-            MessageReceiver receiver = new MessageReceiver(
-                    session, consumer, messageDispatcher, svcConfig.pollingInterval(), svcConfig.receiveTimeout());
+            IbmMqEventObserver serviceObserver = serviceObserver(bListener, svcConfig, sessionAckMode);
+            MessageDispatcher messageDispatcher = new MessageDispatcher(env.getRuntime(), nativeService, session,
+                    serviceObserver);
+            MessageReceiver receiver = new MessageReceiver(session, consumer, messageDispatcher,
+                    svcConfig.pollingInterval(), svcConfig.receiveTimeout(), serviceObserver);
             bService.addNativeData(NATIVE_SERVICE, nativeService);
             bService.addNativeData(NATIVE_RECEIVER, receiver);
             List<BObject> serviceList = (List<BObject>) bListener.getNativeData(NATIVE_SERVICE_LIST);
@@ -110,6 +115,27 @@ public final class Listener {
             case Constants.CLIENT_ACKNOWLEDGE_MODE -> Session.CLIENT_ACKNOWLEDGE;
             case null, default -> Session.DUPS_OK_ACKNOWLEDGE;
         };
+    }
+
+    // The observer of a service's queue or topic: who settles its messages follows the session's acknowledge mode
+    private static IbmMqEventObserver serviceObserver(BObject bListener, ServiceConfig svcConfig,
+                                                      int sessionAckMode) {
+        IbmMqEventObserver.Settlement settlement = switch (sessionAckMode) {
+            case Session.SESSION_TRANSACTED -> IbmMqEventObserver.Settlement.TRANSACTED;
+            case Session.CLIENT_ACKNOWLEDGE -> IbmMqEventObserver.Settlement.CLIENT_ACKNOWLEDGE;
+            default -> IbmMqEventObserver.Settlement.ON_DELIVERY;
+        };
+        IbmMqEventObserver listenerObserver = IbmMqEventObserver.of(bListener);
+        if (svcConfig instanceof QueueConfig queueConfig) {
+            return listenerObserver.forService(queueConfig.queueName(),
+                    IbmMqObservabilityConstants.DESTINATION_KIND_QUEUE, null, settlement);
+        }
+        TopicConfig topicConfig = (TopicConfig) svcConfig;
+        // A named subscription is the topic's consumer group; a non-durable, unshared consumer has none
+        String subscription = DURABLE.equals(topicConfig.consumerType()) || SHARED.equals(topicConfig.consumerType())
+                || SHARED_DURABLE.equals(topicConfig.consumerType()) ? topicConfig.subscriberName() : null;
+        return listenerObserver.forService(topicConfig.topicName(), IbmMqObservabilityConstants.DESTINATION_KIND_TOPIC,
+                subscription, settlement);
     }
 
     private static MessageConsumer getConsumer(Session session, ServiceConfig svcConfig)
@@ -186,6 +212,8 @@ public final class Listener {
             return createError(IBMMQ_ERROR,
                     String.format(
                             "Error occurred while gracefully stopping the Ballerina IBM MQ listener: %s", errorMsg), e);
+        } finally {
+            IbmMqEventObserver.of(bListener).closed();
         }
         return null;
     }
@@ -205,6 +233,8 @@ public final class Listener {
             return createError(IBMMQ_ERROR,
                     String.format("Error occurred while gracefully stopping the Ballerina IBM MQ listener: %s",
                             errorMsg), e);
+        } finally {
+            IbmMqEventObserver.of(bListener).closed();
         }
         return null;
     }

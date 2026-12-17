@@ -28,6 +28,10 @@ else
     echo "Setting authority record for app user..."
     echo "SET AUTHREC OBJTYPE(TOPIC) PROFILE('DEV.TOPIC.1') PRINCIPAL('app') AUTHADD(ALL)" | runmqsc $QMGR_NAME
     echo "SET AUTHREC OBJTYPE(TOPIC) PROFILE('DEV.TOPIC.2') PRINCIPAL('app') AUTHADD(ALL)" | runmqsc $QMGR_NAME
+    echo "Defining the queues of the observability tests..."
+    for queue in DEV.OBS.CLIENT DEV.OBS.AUTO DEV.OBS.ACK DEV.OBS.TX DEV.OBS.ERR; do
+        echo "DEFINE QLOCAL($queue) REPLACE" | runmqsc $QMGR_NAME
+    done
 fi
 
 echo "Configuration applied successfully to $QMGR_NAME at $(date)!"
