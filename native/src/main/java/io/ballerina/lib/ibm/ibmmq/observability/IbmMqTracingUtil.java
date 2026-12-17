@@ -224,6 +224,17 @@ public final class IbmMqTracingUtil {
      */
     public static ObserverContext createHandlerContext(IbmMqEventObserver observer, String handlerName,
                                                        Message message) {
+        return createHandlerContext(observer, handlerName, message, -1);
+    }
+
+    /**
+     * Creates the observer context of a listener handler run, with the payload size the caller already computed.
+     *
+     * @param payloadSize the message's payload size, see {@link #payloadSize(Message)}, or a negative value to have
+     *                    it computed here
+     */
+    public static ObserverContext createHandlerContext(IbmMqEventObserver observer, String handlerName,
+                                                       Message message, long payloadSize) {
         if (!ObserveUtils.isObservabilityEnabled()) {
             return null;
         }
@@ -234,7 +245,7 @@ public final class IbmMqTracingUtil {
                 spanTags.put(IbmMqObservabilityConstants.TAG_HANDLER_NAME, handlerName);
                 Map<String, String> traceContext = Map.of();
                 if (message != null) {
-                    spanTags.putAll(deliveryTags(message));
+                    spanTags.putAll(deliveryTags(message, payloadSize));
                     traceContext = traceHeadersOf(message);
                 }
                 context = new IbmMqDeliveryObserverContext(traceContext, spanTags);
@@ -366,8 +377,14 @@ public final class IbmMqTracingUtil {
     }
 
     static Map<String, String> deliveryTags(Message message) {
+        return deliveryTags(message, -1);
+    }
+
+    // A negative payload size is computed here; the dispatcher passes the size it already read for the metrics
+    static Map<String, String> deliveryTags(Message message, long payloadSize) {
         Map<String, String> tags = jmsIdentityTags(message);
-        tags.put(IbmMqObservabilityConstants.TAG_EVENT_SIZE, String.valueOf(payloadSize(message)));
+        tags.put(IbmMqObservabilityConstants.TAG_EVENT_SIZE,
+                String.valueOf(payloadSize >= 0 ? payloadSize : payloadSize(message)));
         try {
             if (message.propertyExists(JMSX_DELIVERY_COUNT)) {
                 // JMS counts the first delivery, so a message delivered once has been redelivered zero times

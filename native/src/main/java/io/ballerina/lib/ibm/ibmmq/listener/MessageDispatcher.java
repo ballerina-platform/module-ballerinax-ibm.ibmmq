@@ -76,10 +76,11 @@ public class MessageDispatcher {
 
     public void onMessage(Message message, OnMsgCallback onMsgCallback) {
         Thread.startVirtualThread(() -> {
+            // The body is read for its size once, for the metrics and the handler span, and only when observed
+            long payloadSize = observer.isEnabled() ? IbmMqTracingUtil.payloadSize(message) : 0;
             ObserverContext handlerContext = IbmMqTracingUtil.createHandlerContext(observer,
-                    IbmMqObservabilityConstants.HANDLER_ON_MESSAGE, message);
-            // Reading the body for its size is skipped when nothing records it
-            observer.delivered(observer.isEnabled() ? IbmMqTracingUtil.payloadSize(message) : 0, handlerContext);
+                    IbmMqObservabilityConstants.HANDLER_ON_MESSAGE, message, payloadSize);
+            observer.delivered(payloadSize, handlerContext);
             Object[] params;
             try {
                 params = getOnMessageParams(message);

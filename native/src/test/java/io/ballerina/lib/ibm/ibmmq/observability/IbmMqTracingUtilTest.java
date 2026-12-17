@@ -94,6 +94,23 @@ public class IbmMqTracingUtilTest {
     }
 
     @Test
+    public void testDeliveryTagsReuseAPayloadSizeAlreadyRead() {
+        java.util.concurrent.atomic.AtomicInteger bodyReads = new java.util.concurrent.atomic.AtomicInteger();
+        TextMessage message = ObservabilityTestSupport.stub(TextMessage.class, (proxy, method, args) -> {
+            if ("getText".equals(method.getName())) {
+                bodyReads.incrementAndGet();
+                return "héllo";
+            }
+            return ObservabilityTestSupport.defaultValue(method.getReturnType());
+        });
+        assertEquals(IbmMqTracingUtil.deliveryTags(message, 6).get(IbmMqObservabilityConstants.TAG_EVENT_SIZE), "6");
+        assertEquals(bodyReads.get(), 0, "the body was read again for its size");
+        // Without a size, it is read from the body
+        assertEquals(IbmMqTracingUtil.deliveryTags(message, -1).get(IbmMqObservabilityConstants.TAG_EVENT_SIZE), "6");
+        assertEquals(bodyReads.get(), 1);
+    }
+
+    @Test
     public void testPayloadSize() {
         assertEquals(IbmMqTracingUtil.payloadSize(jmsMessage(TextMessage.class, Map.of(), "abc")), 3);
         assertEquals(IbmMqTracingUtil.payloadSize(jmsMessage(TextMessage.class, Map.of(), null)), 0);
