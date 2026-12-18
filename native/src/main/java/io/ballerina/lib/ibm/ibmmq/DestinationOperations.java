@@ -35,6 +35,7 @@ import io.ballerina.runtime.api.values.BString;
 import io.ballerina.runtime.observability.ObserverContext;
 
 import java.util.Map;
+import java.util.function.Supplier;
 
 import static io.ballerina.lib.ibm.ibmmq.CommonUtils.createError;
 import static io.ballerina.lib.ibm.ibmmq.Constants.IBMMQ_ERROR;
@@ -166,15 +167,25 @@ final class DestinationOperations {
      */
     static Object close(Environment environment, BObject destinationObject, MQDestination destination,
                         String kind) {
+        return close(environment, destinationObject, destination, kind, () -> null);
+    }
+
+    /**
+     * Closes a queue or topic, and then what else it opened, such as a topic's JMS connection. That is closed even
+     * when the destination's close fails; its own error is returned only when the destination closed.
+     */
+    static Object close(Environment environment, BObject destinationObject, MQDestination destination,
+                        String kind, Supplier<BError> closeOthers) {
         IbmMqTracingUtil.startCall(environment, IbmMqEventObserver.of(destinationObject));
         return environment.yieldAndRun(() -> {
             try {
                 destination.close();
-                return null;
             } catch (MQException e) {
+                closeOthers.get();
                 return createError(IBMMQ_ERROR,
                         String.format("Error occurred while closing the %s: %s", kind, e.getMessage()), e);
             }
+            return closeOthers.get();
         });
     }
 }

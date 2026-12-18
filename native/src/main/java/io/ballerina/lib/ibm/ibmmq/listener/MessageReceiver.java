@@ -71,12 +71,13 @@ public class MessageReceiver {
             Message message = null;
             ObserverContext handlerContext = null;
             if (!closed.get()) {
-                // The receive and the record of what it returned are one step for a settlement of this session: JMS
-                // settles every message the session consumed, so a settlement must not run in between. A JMS session
-                // is single-threaded, so a settlement cannot rightly run during the receive either.
+                startNanos = System.nanoTime();
+                // Not under the settlement lock: the receive can block, and a JMS session is single-threaded, so a
+                // settlement cannot rightly run while it does
+                message = this.consumer.receive(this.receiveTimeout);
+                // The message is recorded before a settlement of this session, which settles every message it
+                // consumed, can count it
                 synchronized (this.observer.settlementLock()) {
-                    startNanos = System.nanoTime();
-                    message = this.consumer.receive(this.receiveTimeout);
                     this.observer.polled(startNanos, null);
                     if (Objects.nonNull(message)) {
                         handlerContext = this.messageDispatcher.registerDelivery(message);
@@ -117,24 +118,31 @@ public class MessageReceiver {
         if (Objects.nonNull(this.pollingTaskFuture) && !this.pollingTaskFuture.isCancelled()) {
             this.pollingTaskFuture.cancel(true);
         }
-        this.executorService.shutdown();
         try {
-            boolean terminated = this.executorService.awaitTermination(stopTimeout, TimeUnit.MILLISECONDS);
-            if (!terminated) {
-                this.executorService.shutdownNow();
-            }
-        } catch (InterruptedException e) {
-            // (Re-)Cancel if current thread also interrupted
-            this.executorService.shutdownNow();
-            // Preserve interrupt status
-            Thread.currentThread().interrupt();
-        }
-        // Under the settlement lock, so a settlement in progress is recorded before the close releases the rest
-        synchronized (this.observer.settlementLock()) {
+            // Closed first, and from this thread, as JMS allows: that ends a receive the poll is blocked in
             this.consumer.close();
-            this.session.close();
-            // Only a closed session gives its unsettled messages back to the queue manager
-            this.observer.closed();
+        } finally {
+            this.executorService.shutdown();
+            try {
+                boolean terminated = this.executorService.awaitTermination(stopTimeout, TimeUnit.MILLISECONDS);
+                if (!terminated) {
+                    this.executorService.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                // (Re-)Cancel if current thread also interrupted
+                this.executorService.shutdownNow();
+                // Preserve interrupt status
+                Thread.currentThread().interrupt();
+            }
+            // Under the settlement lock, so a settlement in progress is recorded before the close releases the rest
+            synchronized (this.observer.settlementLock()) {
+                try {
+                    this.session.close();
+                } finally {
+                    // The session's unsettled messages go back to the queue manager, also when its close fails
+                    this.observer.closed();
+                }
+            }
         }
     }
 }

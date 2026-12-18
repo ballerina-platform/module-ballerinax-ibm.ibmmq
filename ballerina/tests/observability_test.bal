@@ -224,6 +224,26 @@ function testObservedClientPutAndGet() returns error? {
     test:assertEquals(obsLinksActive("client"), linksBefore, "the disconnected link is still counted");
 }
 
+// The JMS connection a topic's send opens is a link of its own, closed by the topic's close or, for a topic left
+// open, by the queue manager's disconnect
+@test:Config {groups: [OBS_GROUP]}
+function testTopicSendLinkIsClosed() returns error? {
+    float linksBefore = obsLinksActive("client");
+    QueueManager queueManager = check obsQueueManager();
+    Topic closedTopic = check queueManager.accessTopic("DEV.TOPIC.2", "DEV.TOPIC.2", OPEN_AS_PUBLICATION,
+            MQOO_OUTPUT);
+    Topic openTopic = check queueManager.accessTopic("DEV.TOPIC.2", "DEV.TOPIC.2", OPEN_AS_PUBLICATION,
+            MQOO_OUTPUT);
+    check closedTopic->send({payload: "obs-topic-closed".toBytes()});
+    check openTopic->send({payload: "obs-topic-open".toBytes()});
+    test:assertEquals(obsLinksActive("client"), linksBefore + 3.0,
+            "the queue manager's connection and the JMS connections of send are not all counted");
+    check closedTopic->close();
+    test:assertEquals(obsLinksActive("client"), linksBefore + 2.0, "the closed topic's JMS link is still counted");
+    check queueManager.disconnect();
+    test:assertEquals(obsLinksActive("client"), linksBefore, "a JMS link is still counted after the disconnect");
+}
+
 @test:Config {groups: [OBS_GROUP]}
 function testObservedPutFailure() returns error? {
     QueueManager queueManager = check obsQueueManager();
@@ -521,6 +541,9 @@ function testEventMetricsCarryOnlyDesignTags() {
 // The runtime's own metrics of the client calls and handler runs carry the connector's tags
 @test:Config {groups: [OBS_GROUP], dependsOn: [testObservedListener]}
 function testRuntimeMetricsCarryConnectorTags() {
+    // The listener test waits for the handlers' bodies; the runtime counts a run after its body returns
+    test:assertTrue(obsWaitUntil(() => obsHandlerRuns(OBS_AUTO_QUEUE, "onMessage", false) == 3, 30),
+            "the AUTO handler runs were not all counted");
     int handlerRuns = 0;
     int clientCalls = 0;
     foreach observe:Metric metric in observe:getAllMetrics() {
@@ -575,6 +598,9 @@ function obsSpansOf(mockextension:Span[] spans, string destination, string opera
 // Jaeger verification); here each handler span is matched to the put of the same message by its id.
 @test:Config {groups: [OBS_GROUP, OBS_SPAN_GROUP], dependsOn: [testObservedListener]}
 function testEveryHandlerSpanCarriesItsMessage() {
+    // The listener test waits for the handlers' bodies; the runtime finishes a handler span after its body returns
+    test:assertTrue(obsWaitUntil(() => obsSpansOf(obsSpans(), OBS_AUTO_QUEUE, "onMessage").length() == 3, 30),
+            "the AUTO handler spans did not all finish");
     mockextension:Span[] spans = obsSpans();
     mockextension:Span[] puts = obsSpansOf(spans, OBS_AUTO_QUEUE, ":put");
     mockextension:Span[] handlers = obsSpansOf(spans, OBS_AUTO_QUEUE, "onMessage");

@@ -30,6 +30,12 @@ import io.ballerina.runtime.api.values.BObject;
 import io.ballerina.runtime.api.values.BString;
 import io.ballerina.runtime.observability.ObserverContext;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
+
 import javax.jms.Connection;
 import javax.jms.JMSException;
 import javax.jms.Message;
@@ -49,6 +55,7 @@ public class Topic {
     private static final String NATIVE_SESSION = "native.session";
     private static final String NATIVE_PRODUCER = "native.producer";
     private static final String NATIVE_JMS_LINK = "native.jms.link";
+    private static final String NATIVE_OPEN_TOPICS = "native.open.topics";
     private static final String KIND = "topic";
 
     @SuppressWarnings("unchecked")
@@ -65,7 +72,77 @@ public class Topic {
 
     public static Object close(Environment env, BObject topicObject) {
         MQTopic topic = (MQTopic) topicObject.getNativeData(Constants.NATIVE_TOPIC);
-        return DestinationOperations.close(env, topicObject, topic, KIND);
+        return DestinationOperations.close(env, topicObject, topic, KIND, () -> {
+            Object openTopics = topicObject.getNativeData(NATIVE_OPEN_TOPICS);
+            if (openTopics instanceof Set<?> topics) {
+                synchronized (topics) {
+                    topics.remove(topicObject);
+                }
+            }
+            return closeJmsConnection(topicObject);
+        });
+    }
+
+    /**
+     * Records a topic its queue manager opened, so the queue manager's disconnect closes the topic's JMS connection.
+     */
+    static void opened(BObject queueManagerObject, BObject topicObject) {
+        Set<BObject> topics = openTopics(queueManagerObject);
+        synchronized (topics) {
+            topics.add(topicObject);
+        }
+        topicObject.addNativeData(NATIVE_OPEN_TOPICS, topics);
+    }
+
+    /**
+     * Closes the JMS connections of the topics a queue manager opened and did not close.
+     */
+    static void closeJmsConnections(BObject queueManagerObject) {
+        Set<BObject> topics = openTopics(queueManagerObject);
+        List<BObject> open;
+        synchronized (topics) {
+            open = new ArrayList<>(topics);
+            topics.clear();
+        }
+        for (BObject topicObject : open) {
+            // The queue manager's disconnect reports its own outcome, so a failed JMS close is not reported
+            closeJmsConnection(topicObject);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Set<BObject> openTopics(BObject queueManagerObject) {
+        synchronized (queueManagerObject) {
+            Object topics = queueManagerObject.getNativeData(NATIVE_OPEN_TOPICS);
+            if (topics == null) {
+                topics = Collections.newSetFromMap(new IdentityHashMap<>());
+                queueManagerObject.addNativeData(NATIVE_OPEN_TOPICS, topics);
+            }
+            return (Set<BObject>) topics;
+        }
+    }
+
+    // Closes the JMS connection of send, with its session and producer, and the connection's link
+    private static BError closeJmsConnection(BObject topicObject) {
+        Object connection = topicObject.getNativeData(NATIVE_CONNECTION);
+        if (!(connection instanceof Connection jmsConnection)) {
+            return null;
+        }
+        IbmMqEventObserver link = jmsLink(topicObject);
+        topicObject.addNativeData(NATIVE_PRODUCER, null);
+        topicObject.addNativeData(NATIVE_SESSION, null);
+        topicObject.addNativeData(NATIVE_CONNECTION, null);
+        topicObject.addNativeData(NATIVE_JMS_LINK, null);
+        try {
+            jmsConnection.close();
+            return null;
+        } catch (JMSException e) {
+            return createError(IBMMQ_ERROR,
+                    String.format("Error occurred while closing the JMS connection of the topic: %s", e.getMessage()),
+                    e);
+        } finally {
+            link.closed();
+        }
     }
 
     public static Object send(Environment env, BObject topicObject, BMap<BString, Object> message) {

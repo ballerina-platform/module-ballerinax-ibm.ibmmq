@@ -140,6 +140,7 @@ public class QueueManager {
             IbmMqEventObserver.of(queueManagerObject).attachDestination(bTopic,
                     destinationName(mqTopic, topicName.getValue().isBlank() ? topicString.getValue()
                             : topicName.getValue()), IbmMqObservabilityConstants.DESTINATION_KIND_TOPIC);
+            Topic.opened(queueManagerObject, bTopic);
             return bTopic;
         } catch (MQException e) {
             IbmMqEventObserver.of(queueManagerObject).failed(e);
@@ -150,6 +151,8 @@ public class QueueManager {
 
     public static Object disconnect(BObject queueManagerObject) {
         MQQueueManager queueManager = (MQQueueManager) queueManagerObject.getNativeData(NATIVE_QUEUE_MANAGER);
+        // The JMS connections that the topics' send opened end with the queue manager's connection
+        Topic.closeJmsConnections(queueManagerObject);
         try {
             queueManager.disconnect();
         } catch (MQException e) {
