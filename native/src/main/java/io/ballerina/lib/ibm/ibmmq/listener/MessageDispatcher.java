@@ -74,13 +74,28 @@ public class MessageDispatcher {
         this.observer = observer;
     }
 
-    public void onMessage(Message message, OnMsgCallback onMsgCallback) {
+    /**
+     * Records a message the session received and creates the observer context of its handler run. Called by the
+     * receiver right after the receive, under the session's settlement lock: JMS settles every message the session
+     * consumed, so a settlement made meanwhile through another Caller already includes this one, and must find it
+     * recorded.
+     *
+     * @return the observer context of the handler run, or {@code null} when observability is off
+     */
+    ObserverContext registerDelivery(Message message) {
+        // The body is read for its size once, for the metrics and the handler span, and only when observed
+        long payloadSize = observer.isEnabled() ? IbmMqTracingUtil.payloadSize(message) : 0;
+        ObserverContext handlerContext = IbmMqTracingUtil.createHandlerContext(observer,
+                IbmMqObservabilityConstants.HANDLER_ON_MESSAGE, message, payloadSize);
+        observer.delivered(payloadSize, handlerContext);
+        return handlerContext;
+    }
+
+    /**
+     * Dispatches a message the receiver registered with {@link #registerDelivery(Message)} to the service.
+     */
+    public void onMessage(Message message, ObserverContext handlerContext, OnMsgCallback onMsgCallback) {
         Thread.startVirtualThread(() -> {
-            // The body is read for its size once, for the metrics and the handler span, and only when observed
-            long payloadSize = observer.isEnabled() ? IbmMqTracingUtil.payloadSize(message) : 0;
-            ObserverContext handlerContext = IbmMqTracingUtil.createHandlerContext(observer,
-                    IbmMqObservabilityConstants.HANDLER_ON_MESSAGE, message, payloadSize);
-            observer.delivered(payloadSize, handlerContext);
             Object[] params;
             try {
                 params = getOnMessageParams(message);

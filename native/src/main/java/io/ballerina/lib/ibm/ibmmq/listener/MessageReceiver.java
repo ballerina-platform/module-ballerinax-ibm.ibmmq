@@ -19,6 +19,7 @@
 package io.ballerina.lib.ibm.ibmmq.listener;
 
 import io.ballerina.lib.ibm.ibmmq.observability.IbmMqEventObserver;
+import io.ballerina.runtime.observability.ObserverContext;
 
 import java.util.Objects;
 import java.util.concurrent.Executors;
@@ -68,17 +69,26 @@ public class MessageReceiver {
         long startNanos = 0L;
         try {
             Message message = null;
+            ObserverContext handlerContext = null;
             if (!closed.get()) {
-                startNanos = System.nanoTime();
-                message = this.consumer.receive(this.receiveTimeout);
-                this.observer.polled(startNanos, null);
+                // The receive and the record of what it returned are one step for a settlement of this session: JMS
+                // settles every message the session consumed, so a settlement must not run in between. A JMS session
+                // is single-threaded, so a settlement cannot rightly run during the receive either.
+                synchronized (this.observer.settlementLock()) {
+                    startNanos = System.nanoTime();
+                    message = this.consumer.receive(this.receiveTimeout);
+                    this.observer.polled(startNanos, null);
+                    if (Objects.nonNull(message)) {
+                        handlerContext = this.messageDispatcher.registerDelivery(message);
+                    }
+                }
             }
             if (Objects.isNull(message)) {
                 return;
             }
             Semaphore semaphore = new Semaphore(0);
             OnMsgCallback callback = new OnMsgCallback(semaphore);
-            this.messageDispatcher.onMessage(message, callback);
+            this.messageDispatcher.onMessage(message, handlerContext, callback);
             // We suspend execution of poll cycle here before moving to the next cycle.
             // Once we receive signal from BVM via OnMsgCallback this suspension is removed
             // We will move to the next polling cycle.

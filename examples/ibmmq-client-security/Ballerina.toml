@@ -2,7 +2,7 @@
 org = "wso2"
 name = "ibmmq_client_security"
 version = "0.1.0"
-distribution = "2201.8.2"
+distribution = "2201.14.2"
 
 [build-options]
 observabilityIncluded = true

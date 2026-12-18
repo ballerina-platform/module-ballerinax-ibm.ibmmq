@@ -604,6 +604,13 @@ function testEveryHandlerSpanCarriesItsMessage() {
 
 @test:Config {groups: [OBS_GROUP, OBS_SPAN_GROUP], dependsOn: [testObservedListener]}
 function testSettlementSpans() {
+    // A settlement is counted before its call returns and the runtime finishes its span, so wait for the spans
+    test:assertTrue(obsWaitUntil(function() returns boolean {
+        mockextension:Span[] finished = obsSpans();
+        return obsSpansOf(finished, OBS_ACK_QUEUE, ":acknowledge").length() == 1
+            && obsSpansOf(finished, OBS_TX_QUEUE, ":commit").length() == 3
+            && obsSpansOf(finished, OBS_TX_QUEUE, ":rollback").length() == 1;
+    }, 30), "the settlement spans did not all finish");
     mockextension:Span[] spans = obsSpans();
     mockextension:Span[] acknowledges = obsSpansOf(spans, OBS_ACK_QUEUE, ":acknowledge");
     test:assertEquals(acknowledges.length(), 1);
