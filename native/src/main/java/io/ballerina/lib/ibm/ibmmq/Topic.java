@@ -122,26 +122,28 @@ public class Topic {
         }
     }
 
-    // Closes the JMS connection of send, with its session and producer, and the connection's link
+    // Closes the JMS connection of send, with its session and producer, and the connection's link. Under the topic's
+    // lock, as their creation is, so a first send in progress stores its connection before this closes it.
     private static BError closeJmsConnection(BObject topicObject) {
-        Object connection = topicObject.getNativeData(NATIVE_CONNECTION);
-        if (!(connection instanceof Connection jmsConnection)) {
-            return null;
-        }
-        IbmMqEventObserver link = jmsLink(topicObject);
-        topicObject.addNativeData(NATIVE_PRODUCER, null);
-        topicObject.addNativeData(NATIVE_SESSION, null);
-        topicObject.addNativeData(NATIVE_CONNECTION, null);
-        topicObject.addNativeData(NATIVE_JMS_LINK, null);
-        try {
-            jmsConnection.close();
-            return null;
-        } catch (JMSException e) {
-            return createError(IBMMQ_ERROR,
-                    String.format("Error occurred while closing the JMS connection of the topic: %s", e.getMessage()),
-                    e);
-        } finally {
-            link.closed();
+        synchronized (topicObject) {
+            Object connection = topicObject.getNativeData(NATIVE_CONNECTION);
+            if (!(connection instanceof Connection jmsConnection)) {
+                return null;
+            }
+            IbmMqEventObserver link = jmsLink(topicObject);
+            topicObject.addNativeData(NATIVE_PRODUCER, null);
+            topicObject.addNativeData(NATIVE_SESSION, null);
+            topicObject.addNativeData(NATIVE_CONNECTION, null);
+            topicObject.addNativeData(NATIVE_JMS_LINK, null);
+            try {
+                jmsConnection.close();
+                return null;
+            } catch (JMSException e) {
+                return createError(IBMMQ_ERROR, String.format(
+                        "Error occurred while closing the JMS connection of the topic: %s", e.getMessage()), e);
+            } finally {
+                link.closed();
+            }
         }
     }
 
@@ -173,37 +175,45 @@ public class Topic {
 
     private static MessageProducer getProducer(Session session, BObject topicObject, String topicName)
             throws JMSException {
-        if (topicObject.getNativeData(NATIVE_PRODUCER) != null) {
-            return (MessageProducer) topicObject.getNativeData(NATIVE_PRODUCER);
+        // The check, creation and store of each JMS handle are one step under the topic's lock, so overlapping first
+        // sends share one connection, and a close does not miss one being created
+        synchronized (topicObject) {
+            if (topicObject.getNativeData(NATIVE_PRODUCER) != null) {
+                return (MessageProducer) topicObject.getNativeData(NATIVE_PRODUCER);
+            }
+            MessageProducer producer = session.createProducer(session.createTopic(topicName));
+            topicObject.addNativeData(NATIVE_PRODUCER, producer);
+            return producer;
         }
-        MessageProducer producer = session.createProducer(session.createTopic(topicName));
-        topicObject.addNativeData(NATIVE_PRODUCER, producer);
-        return producer;
     }
 
     private static Session getSession(BObject topicObject) throws JMSException {
-        if (topicObject.getNativeData(NATIVE_SESSION) != null) {
-            return (Session) topicObject.getNativeData(NATIVE_SESSION);
+        synchronized (topicObject) {
+            if (topicObject.getNativeData(NATIVE_SESSION) != null) {
+                return (Session) topicObject.getNativeData(NATIVE_SESSION);
+            }
+            Connection connection = getConnection(topicObject);
+            Session session = connection.createSession();
+            topicObject.addNativeData(NATIVE_SESSION, session);
+            return session;
         }
-        Connection connection = getConnection(topicObject);
-        Session session = connection.createSession();
-        topicObject.addNativeData(NATIVE_SESSION, session);
-        return session;
     }
 
     private static Connection getConnection(BObject topicObject) {
-        if (topicObject.getNativeData(NATIVE_CONNECTION) != null) {
-            return (Connection) topicObject.getNativeData(NATIVE_CONNECTION);
+        synchronized (topicObject) {
+            if (topicObject.getNativeData(NATIVE_CONNECTION) != null) {
+                return (Connection) topicObject.getNativeData(NATIVE_CONNECTION);
+            }
+            QueueManagerConfiguration queueMngConfig = (QueueManagerConfiguration) topicObject
+                    .getNativeData(QUEUE_MNG_CONFIG);
+            Connection connection = CommonUtils.getJmsConnection(queueMngConfig);
+            topicObject.addNativeData(NATIVE_CONNECTION, connection);
+            // The JMS connection of send is a link of its own, apart from the queue manager's connection
+            IbmMqEventObserver jmsLink = IbmMqEventObserver.of(topicObject).separateConnection();
+            topicObject.addNativeData(NATIVE_JMS_LINK, jmsLink);
+            jmsLink.linkState(true);
+            return connection;
         }
-        QueueManagerConfiguration queueMngConfig = (QueueManagerConfiguration) topicObject
-                .getNativeData(QUEUE_MNG_CONFIG);
-        Connection connection = CommonUtils.getJmsConnection(queueMngConfig);
-        topicObject.addNativeData(NATIVE_CONNECTION, connection);
-        // The JMS connection of send is a link of its own, apart from the queue manager's connection
-        IbmMqEventObserver jmsLink = IbmMqEventObserver.of(topicObject).separateConnection();
-        topicObject.addNativeData(NATIVE_JMS_LINK, jmsLink);
-        jmsLink.linkState(true);
-        return connection;
     }
 
     // The observer of the JMS connection's link, or one that records nothing before the connection exists

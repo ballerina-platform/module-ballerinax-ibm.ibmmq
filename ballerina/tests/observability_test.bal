@@ -662,6 +662,12 @@ function testSettlementSpans() {
 
 @test:Config {groups: [OBS_GROUP, OBS_SPAN_GROUP], dependsOn: [testObservedHandlerFailures]}
 function testFailedHandlerSpans() {
+    // The runtime finishes a handler span after it counts the run, so wait for the spans
+    test:assertTrue(obsWaitUntil(function() returns boolean {
+        mockextension:Span[] finished = obsSpans();
+        return obsSpansOf(finished, OBS_ERR_QUEUE, "onMessage").length() == 2
+            && obsSpansOf(finished, OBS_ERR_QUEUE, "onError").length() == 1;
+    }, 30), "the failed handler spans did not all finish");
     mockextension:Span[] spans = obsSpans();
     mockextension:Span[] handlers = obsSpansOf(spans, OBS_ERR_QUEUE, "onMessage");
     test:assertEquals(handlers.length(), 2);
