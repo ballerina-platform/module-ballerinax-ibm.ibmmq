@@ -635,7 +635,10 @@ function testSettlementSpans() {
         mockextension:Span[] finished = obsSpans();
         return obsSpansOf(finished, OBS_ACK_QUEUE, ":acknowledge").length() == 1
             && obsSpansOf(finished, OBS_TX_QUEUE, ":commit").length() == 3
-            && obsSpansOf(finished, OBS_TX_QUEUE, ":rollback").length() == 1;
+            && obsSpansOf(finished, OBS_TX_QUEUE, ":rollback").length() == 1
+            // The redelivered handler commits in its body, so its span finishes after its commit span
+            && obsSpansOf(finished, OBS_TX_QUEUE, "onMessage")
+                .filter(span => span.tags["event.redelivery_count"] == "1").length() == 1;
     }, 30), "the settlement spans did not all finish");
     mockextension:Span[] spans = obsSpans();
     mockextension:Span[] acknowledges = obsSpansOf(spans, OBS_ACK_QUEUE, ":acknowledge");
