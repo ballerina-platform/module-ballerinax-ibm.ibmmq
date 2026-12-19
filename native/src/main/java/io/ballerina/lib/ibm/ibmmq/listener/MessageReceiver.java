@@ -18,6 +18,9 @@
 
 package io.ballerina.lib.ibm.ibmmq.listener;
 
+import io.ballerina.lib.ibm.ibmmq.observability.IbmMqEventObserver;
+import io.ballerina.runtime.observability.ObserverContext;
+
 import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -48,30 +51,45 @@ public class MessageReceiver {
     private final MessageDispatcher messageDispatcher;
     private final long receiveInterval;
     private final long receiveTimeout;
+    private final IbmMqEventObserver observer;
 
     private ScheduledFuture<?> pollingTaskFuture;
 
     public MessageReceiver(Session session, MessageConsumer consumer, MessageDispatcher messageDispatcher,
-                           long pollingInterval, long receiveTimeout) {
+                           long pollingInterval, long receiveTimeout, IbmMqEventObserver observer) {
         this.session = session;
         this.consumer = consumer;
         this.messageDispatcher = messageDispatcher;
         this.receiveInterval = pollingInterval;
         this.receiveTimeout = receiveTimeout;
+        this.observer = observer;
     }
 
     private void poll() {
+        long startNanos = 0L;
         try {
             Message message = null;
+            ObserverContext handlerContext = null;
             if (!closed.get()) {
+                startNanos = System.nanoTime();
+                // Not under the settlement lock: the receive can block, and a JMS session is single-threaded, so a
+                // settlement cannot rightly run while it does
                 message = this.consumer.receive(this.receiveTimeout);
+                // The message is recorded before a settlement of this session, which settles every message it
+                // consumed, can count it
+                synchronized (this.observer.settlementLock()) {
+                    this.observer.polled(startNanos, null);
+                    if (Objects.nonNull(message)) {
+                        handlerContext = this.messageDispatcher.registerDelivery(message);
+                    }
+                }
             }
             if (Objects.isNull(message)) {
                 return;
             }
             Semaphore semaphore = new Semaphore(0);
             OnMsgCallback callback = new OnMsgCallback(semaphore);
-            this.messageDispatcher.onMessage(message, callback);
+            this.messageDispatcher.onMessage(message, handlerContext, callback);
             // We suspend execution of poll cycle here before moving to the next cycle.
             // Once we receive signal from BVM via OnMsgCallback this suspension is removed
             // We will move to the next polling cycle.
@@ -83,6 +101,7 @@ public class MessageReceiver {
             }
         } catch (JMSException e) {
             if (!closed.get()) {
+                this.observer.polled(startNanos, e);
                 this.messageDispatcher.onError(e);
                 this.pollingTaskFuture.cancel(false);
             }
@@ -99,19 +118,31 @@ public class MessageReceiver {
         if (Objects.nonNull(this.pollingTaskFuture) && !this.pollingTaskFuture.isCancelled()) {
             this.pollingTaskFuture.cancel(true);
         }
-        this.executorService.shutdown();
         try {
-            boolean terminated = this.executorService.awaitTermination(stopTimeout, TimeUnit.MILLISECONDS);
-            if (!terminated) {
+            // Closed first, and from this thread, as JMS allows: that ends a receive the poll is blocked in
+            this.consumer.close();
+        } finally {
+            this.executorService.shutdown();
+            try {
+                boolean terminated = this.executorService.awaitTermination(stopTimeout, TimeUnit.MILLISECONDS);
+                if (!terminated) {
+                    this.executorService.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                // (Re-)Cancel if current thread also interrupted
                 this.executorService.shutdownNow();
+                // Preserve interrupt status
+                Thread.currentThread().interrupt();
             }
-        } catch (InterruptedException e) {
-            // (Re-)Cancel if current thread also interrupted
-            this.executorService.shutdownNow();
-            // Preserve interrupt status
-            Thread.currentThread().interrupt();
+            // Under the settlement lock, so a settlement in progress is recorded before the close releases the rest
+            synchronized (this.observer.settlementLock()) {
+                try {
+                    this.session.close();
+                } finally {
+                    // The session's unsettled messages go back to the queue manager, also when its close fails
+                    this.observer.closed();
+                }
+            }
         }
-        this.consumer.close();
-        this.session.close();
     }
 }

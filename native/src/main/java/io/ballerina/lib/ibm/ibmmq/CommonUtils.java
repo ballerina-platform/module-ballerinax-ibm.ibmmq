@@ -139,6 +139,17 @@ public class CommonUtils {
         return mqMessage;
     }
 
+    /**
+     * The payload size of a Ballerina message, or 0 when it has none.
+     */
+    public static long getPayloadSize(BMap<BString, Object> bMessage) {
+        if (Objects.isNull(bMessage)) {
+            return 0;
+        }
+        Object payload = bMessage.get(MESSAGE_PAYLOAD);
+        return payload instanceof BArray payloadArray ? payloadArray.size() : 0;
+    }
+
     public static Connection getJmsConnection(QueueManagerConfiguration config) {
         try {
             MQConnectionFactory connectionFactory = new MQConnectionFactory();
